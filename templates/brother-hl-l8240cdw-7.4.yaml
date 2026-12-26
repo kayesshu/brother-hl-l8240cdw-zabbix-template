@@ -1,0 +1,1116 @@
+zabbix_export:
+  version: '7.4'
+  template_groups:
+    - uuid: '39bc3cab5fbb4c01a9ad497096c116d0'
+      name: Templates/Printers
+  templates:
+    - uuid: '1483f249922c4b56999d4426cbbc9714'
+      template: Brother HL-L8240CDW by SNMP
+      name: Brother HL-L8240CDW by SNMP
+      description: Standalone SNMP monitoring for the Brother HL-L8240CDW. Uses standard printer tables and optional Brother counters. Configure SNMP
+        on the host interface. No external scripts or installed MIBs required.
+      vendor:
+        name: Community
+        version: '7.4-1'
+      groups:
+        - name: Templates/Printers
+      items:
+        - uuid: '6f495cd2768e4af6a331c82924e80eb4'
+          name: SNMP agent uptime
+          type: SNMP_AGENT
+          snmp_oid: get[1.3.6.1.2.1.1.3.0]
+          key: brother.uptime
+          delay: '1m'
+          history: '30d'
+          description: sysUpTime. Time since the SNMP subsystem was initialized.
+          preprocessing:
+            - type: MULTIPLIER
+              parameters:
+                - '0.01'
+          tags:
+            - tag: component
+              value: health
+          units: uptime
+          triggers:
+            - uuid: b28c1ac70296496b8271fba5f694e122
+              expression: nodata(/Brother HL-L8240CDW by SNMP/brother.uptime,{$BROTHER.NODATA})=1
+              name: 'Brother printer: No SNMP data for {$BROTHER.NODATA}'
+              priority: AVERAGE
+              description: Check printer power, network reachability, the SNMP interface and read access.
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: f5ca9052244a4446baa4508e19c272fa
+          name: System description
+          type: SNMP_AGENT
+          snmp_oid: get[1.3.6.1.2.1.1.1.0]
+          key: brother.description
+          delay: '1h'
+          history: '7d'
+          value_type: CHAR
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '12h'
+          tags:
+            - tag: component
+              value: inventory
+        - uuid: '8b40786cb8ab4bf596247512732ef9ef'
+          name: Collect printer health
+          type: SNMP_AGENT
+          snmp_oid: walk[1.3.6.1.2.1.25.3.5.1,1.3.6.1.2.1.25.3.2.1.5,1.3.6.1.2.1.43.5.1.1.17]
+          key: brother.health
+          delay: '1m'
+          history: '0'
+          value_type: TEXT
+          description: Match hrPrinterStatus, detected error bits, hrDeviceStatus and serial by hrDeviceIndex. The printer may use an index other than
+            1.
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  // Preserve printable error bytes before SNMP walk to JSON drops the type.
+                  return value.replace(/(\.25\.3\.5\.1\.2\.\d+ = )STRING: "([^"\r\n]{1,2})"/g,
+                      function (match, oid, str) {
+                          var bytes = [];
+                          for (var i = 0; i < str.length; i++) {
+                              bytes.push(('0' + str.charCodeAt(i).toString(16)).slice(-2));
+                          }
+                          return oid + 'Hex-STRING: ' + bytes.join(' ');
+                      });
+            - type: SNMP_WALK_TO_JSON
+              parameters:
+                - '{#STATUS}'
+                - '1.3.6.1.2.1.25.3.5.1.1'
+                - '0'
+                - '{#BITS}'
+                - '1.3.6.1.2.1.25.3.5.1.2'
+                - '0'
+                - '{#DEVICE}'
+                - '1.3.6.1.2.1.25.3.2.1.5'
+                - '0'
+                - '{#SERIAL}'
+                - '1.3.6.1.2.1.43.5.1.1.17'
+                - '0'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var rows = JSON.parse(value);
+                  for (var i = 0; i < rows.length; i++) {
+                      var row = rows[i];
+                      if (!/^[1-5]$/.test(row['{#STATUS}'])) continue;
+                      var result = {status: row['{#STATUS}'], device: row['{#DEVICE}'], serial: row['{#SERIAL}']};
+                      var bits = row['{#BITS}'];
+                      if (typeof bits === 'string' && bits.length) {
+                          bits = bits.trim();
+                          // Net-SNMP may print an OCTET STRING as hex bytes or printable characters.
+                          if (/^(?:[0-9a-f]{2}\s+){1,2}[0-9a-f]{2}\s*$/i.test(bits) || /^[0-9a-f]{4}$/i.test(bits)) {
+                              result.mask = parseInt(bits.replace(/\s/g, '').slice(0, 4), 16);
+                          } else if (bits.length === 2 && !/^[0-9a-f]{2}$/i.test(bits)) {
+                              result.mask = (bits.charCodeAt(0) << 8) | bits.charCodeAt(1);
+                          } else if (/^[0-9a-f]{2}$/i.test(bits)) {
+                              result.mask = parseInt(bits, 16) << 8;
+                          } else if (bits.length === 1) {
+                              result.mask = bits.charCodeAt(0) << 8;
+                          }
+                      }
+                      return JSON.stringify(result);
+                  }
+                  throw 'No hrPrinterStatus row returned';
+          tags:
+            - tag: component
+              value: raw
+        - uuid: '025cc1d673774fe7a910bd4bbfa60e70'
+          name: Printer status
+          type: DEPENDENT
+          key: brother.status
+          history: '30d'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.status
+          master_item:
+            key: brother.health
+          tags:
+            - tag: component
+              value: health
+          valuemap:
+            name: Printer status
+        - uuid: '879e4537f36e45198acb804b4f65c3f3'
+          name: Device status
+          type: DEPENDENT
+          key: brother.device
+          history: '30d'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.device
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: brother.health
+          tags:
+            - tag: component
+              value: health
+          valuemap:
+            name: Device status
+          triggers:
+            - uuid: a445d34d4ad547deaa004411b629457c
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.device,4m)>=2 and min(/Brother HL-L8240CDW by SNMP/brother.device,#2)=5
+              name: 'Brother printer: Device down'
+              priority: AVERAGE
+              description: hrDeviceStatus has reported down twice. Check the control panel for the cause.
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: '497bfea2ca144a1a98b6df055a40454f'
+          name: Serial number
+          type: DEPENDENT
+          key: brother.serial
+          history: '7d'
+          value_type: CHAR
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.serial
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '12h'
+          master_item:
+            key: brother.health
+          tags:
+            - tag: component
+              value: inventory
+        - uuid: '897f31bde4ba45e4baf7d882e08026cd'
+          name: Printer error bits
+          type: DEPENDENT
+          key: brother.error.mask
+          history: '30d'
+          description: RFC 2790 hrPrinterDetectedErrorState. Bit 0 is the most significant bit of the first octet. Alerts require two consecutive detections.
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.mask
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: brother.health
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - uuid: a6dee7163d9c4f2c91bce8423d838e23
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.error.mask,4m)>=2 and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#1),1024)<>0
+                and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#2),1024)<>0
+              name: 'Brother printer: Paper jam'
+              priority: AVERAGE
+              description: Clear the paper path and close the access covers.
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: '3eefffb7ade14084bde42ef1b8936922'
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.error.mask,4m)>=2 and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#1),16384)<>0
+                and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#2),16384)<>0
+              name: 'Brother printer: Out of paper'
+              priority: WARNING
+              description: Load paper in the requested tray. An empty unused tray alone does not set this trigger.
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: '3eed967733aa411c9a5d395990dd63ba'
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.error.mask,4m)>=2 and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#1),2048)<>0
+                and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#2),2048)<>0
+              name: 'Brother printer: Cover open'
+              priority: WARNING
+              description: Close all access covers.
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: '54c8fa5cd2d8486a8717fa4ea75eb3cb'
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.error.mask,4m)>=2 and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#1),512)<>0
+                and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#2),512)<>0
+              name: 'Brother printer: Printer reports offline'
+              priority: AVERAGE
+              description: Check the printer panel. The SNMP agent can still be reachable.
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: '8840fe0d56fc407da4b87e583e78c7b7'
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.error.mask,4m)>=2 and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#1),256)<>0
+                and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#2),256)<>0
+              name: 'Brother printer: Service requested'
+              priority: HIGH
+              description: Check the printer panel and arrange maintenance.
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: '7056cebeef504a169a1170edf003f7c2'
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.error.mask,4m)>=2 and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#1),4128)<>0
+                and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#2),4128)<>0
+              name: 'Brother printer: Toner empty or supply missing'
+              priority: AVERAGE
+              description: Install the missing consumable or replace the empty toner.
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: a5f4037eadb84aa78286cd3a40752bf5
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.error.mask,4m)>=2 and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#1),8)<>0
+                and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#2),8)<>0
+              name: 'Brother printer: Output tray full'
+              priority: WARNING
+              description: Remove printed pages from the output tray.
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: c0a5d177845444a1a90118764ef43e8a
+              expression: count(/Brother HL-L8240CDW by SNMP/brother.error.mask,4m)>=2 and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#1),192)<>0
+                and bitand(last(/Brother HL-L8240CDW by SNMP/brother.error.mask,#2),192)<>0
+              name: 'Brother printer: Tray missing'
+              priority: WARNING
+              description: Refit the missing input or output tray.
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: a1d1945fe8dd4ffa8ee90f99a3723cfc
+          name: Printer messages
+          type: DEPENDENT
+          key: brother.errors
+          history: '7d'
+          value_type: TEXT
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var labels = ['Low paper', 'No paper', 'Low toner', 'No toner', 'Door open',
+                      'Paper jam', 'Offline', 'Service requested', 'Input tray missing',
+                      'Output tray missing', 'Supply missing', 'Output near full', 'Output full',
+                      'Input tray empty', 'Maintenance overdue'];
+                  var messages = [];
+                  for (var i = 0; i < labels.length; i++) {
+                      if (Number(value) & (32768 >> i)) messages.push(labels[i]);
+                  }
+                  return messages.length ? messages.join(', ') : 'No faults reported';
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          master_item:
+            key: brother.error.mask
+          tags:
+            - tag: component
+              value: health
+        - uuid: '89db42815872401d8591eadad2d935ab'
+          name: Collect print meter
+          type: SNMP_AGENT
+          snmp_oid: walk[1.3.6.1.2.1.43.10.2.1]
+          key: brother.meter
+          delay: '5m'
+          history: '0'
+          value_type: TEXT
+          preprocessing:
+            - type: SNMP_WALK_TO_JSON
+              parameters:
+                - '{#UNIT}'
+                - '1.3.6.1.2.1.43.10.2.1.3'
+                - '0'
+                - '{#COUNT}'
+                - '1.3.6.1.2.1.43.10.2.1.4'
+                - '0'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var rows = JSON.parse(value);
+                  for (var i = 0; i < rows.length; i++) {
+                      var unit = Number(rows[i]['{#UNIT}']);
+                      var count = rows[i]['{#COUNT}'];
+                      if ((unit === 7 || unit === 8) && /^\d+$/.test(count)) {
+                          return JSON.stringify({unit: unit === 7 ? 'Impressions' : 'Sheets', count: count});
+                      }
+                  }
+                  return '{}';
+          tags:
+            - tag: component
+              value: raw
+        - uuid: '567f78b57d754c678bd880a7419bc0a4'
+          name: Lifetime print count
+          type: DEPENDENT
+          key: brother.print.total
+          history: '30d'
+          description: First prtMarkerLifeCount in impressions or sheets. Check the meter unit before interpreting duplex jobs.
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.count
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: brother.meter
+          tags:
+            - tag: component
+              value: usage
+        - uuid: bd11f466d77b499bbf1026c2352217cf
+          name: Meter unit
+          type: DEPENDENT
+          key: brother.print.unit
+          history: '7d'
+          value_type: CHAR
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.unit
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '12h'
+          master_item:
+            key: brother.meter
+          tags:
+            - tag: component
+              value: usage
+        - uuid: '74d9d217ec4345acaedcaa8e4de57675'
+          name: Collect supplies
+          type: SNMP_AGENT
+          snmp_oid: walk[1.3.6.1.2.1.43.11.1.1]
+          key: brother.supplies
+          delay: '5m'
+          history: '0'
+          value_type: TEXT
+          description: Printer-MIB prtMarkerSuppliesTable. A receptacle reports remaining space. Percentage is omitted for unknown or impossible readings.
+          preprocessing:
+            - type: SNMP_WALK_TO_JSON
+              parameters:
+                - '{#CLASS}'
+                - '1.3.6.1.2.1.43.11.1.1.4'
+                - '0'
+                - '{#DESC}'
+                - '1.3.6.1.2.1.43.11.1.1.6'
+                - '0'
+                - '{#UNIT}'
+                - '1.3.6.1.2.1.43.11.1.1.7'
+                - '0'
+                - '{#MAX}'
+                - '1.3.6.1.2.1.43.11.1.1.8'
+                - '0'
+                - '{#LEVEL}'
+                - '1.3.6.1.2.1.43.11.1.1.9'
+                - '0'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = {lld: [], rows: {}};
+                  JSON.parse(value).forEach(function (row) {
+                      var id = row['{#SNMPINDEX}'];
+                      if (!/^\d+\.\d+$/.test(id) || !/^-?\d+$/.test(row['{#LEVEL}'])) return;
+                      var level = Number(row['{#LEVEL}']);
+                      var max = Number(row['{#MAX}']);
+                      var percent = Number(row['{#UNIT}']) === 19;
+                      var label = (row['{#DESC}'] || '').replace(/[\x00-\x1f]/g, ' ').trim() || 'Supply ' + id;
+                      if (Number(row['{#CLASS}']) === 4) label += ' (free space)';
+                      var reading = {level: level};
+                      // Unit 19 already reports percentage, including on devices with an unknown maximum.
+                      if (percent) max = 100;
+                      if (level >= 0 && max > 0 && level <= max) {
+                          reading.pct = Math.round(level * 10000 / max) / 100;
+                      }
+                      data.rows[id] = reading;
+                      data.lld.push({'{#SNMPINDEX}': id, '{#SUPPLY}': label.slice(0, 170)});
+                  });
+                  return JSON.stringify(data);
+          tags:
+            - tag: component
+              value: raw
+        - uuid: '7d04a71a2cae44aa96eac6771bac9ada'
+          name: Collect input trays
+          type: SNMP_AGENT
+          snmp_oid: walk[1.3.6.1.2.1.43.8.2.1]
+          key: brother.trays
+          delay: '5m'
+          history: '0'
+          value_type: TEXT
+          preprocessing:
+            - type: SNMP_WALK_TO_JSON
+              parameters:
+                - '{#LEVEL}'
+                - '1.3.6.1.2.1.43.8.2.1.10'
+                - '0'
+                - '{#MAX}'
+                - '1.3.6.1.2.1.43.8.2.1.9'
+                - '0'
+                - '{#MEDIA}'
+                - '1.3.6.1.2.1.43.8.2.1.12'
+                - '0'
+                - '{#NAME}'
+                - '1.3.6.1.2.1.43.8.2.1.13'
+                - '0'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = {lld: [], rows: {}};
+                  JSON.parse(value).forEach(function (row) {
+                      var id = row['{#SNMPINDEX}'];
+                      if (!/^\d+\.\d+$/.test(id) || !/^-?\d+$/.test(row['{#LEVEL}'])) return;
+                      var label = (row['{#NAME}'] || '').trim() || 'Input ' + id;
+                      data.rows[id] = {level: row['{#LEVEL}'], media: row['{#MEDIA}'], capacity: row['{#MAX}']};
+                      data.lld.push({'{#SNMPINDEX}': id, '{#TRAY}': label});
+                  });
+                  return JSON.stringify(data);
+          tags:
+            - tag: component
+              value: raw
+        - uuid: '68c6708129054ec58e9e07757fbb77ed'
+          name: Collect Brother extensions
+          type: SNMP_AGENT
+          snmp_oid: walk[1.3.6.1.4.1.2435.2.3.9.1.1.7,1.3.6.1.4.1.2435.2.3.9.4.2.1.5.4.5.2,1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.17,1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.10,1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.8]
+          key: brother.vendor
+          delay: '5m'
+          history: '0'
+          value_type: TEXT
+          description: Optional Brother enterprise 2435 scalars. Only recognized records in the four-byte value format are discovered. Independent
+            of standard Printer-MIB polling.
+          preprocessing:
+            - type: CHECK_NOT_SUPPORTED
+              parameters:
+                - '0'
+                - (?i)no such (instance|object)|end of mib
+              error_handler: DISCARD_VALUE
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  // Join continuation lines from Net-SNMP before SNMP walk to JSON.
+                  return value.replace(/\r?\n(?=[ \t]*[a-f0-9]{2}(?:\s|$))/ig, ' ');
+            - type: SNMP_WALK_TO_JSON
+              parameters:
+                - '{#MODEL}'
+                - '1.3.6.1.4.1.2435.2.3.9.1.1.7'
+                - '0'
+                - '{#PANEL}'
+                - '1.3.6.1.4.1.2435.2.3.9.4.2.1.5.4.5.2'
+                - '0'
+                - '{#FIRMWARE}'
+                - '1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.17'
+                - '0'
+                - '{#METERS}'
+                - '1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.10'
+                - '0'
+                - '{#LIFE}'
+                - '1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.8'
+                - '0'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = {meters: [], life: [], rows: {}};
+                  function records(raw, labels, group) {
+                      var hex = (raw || '').replace(/\s/g, '').toLowerCase();
+                      if (!/^(?:[0-9a-f]{14})+(?:ff)?$/.test(hex)) return;
+                      for (var i = 0; i + 14 <= hex.length; i += 14) {
+                          var code = hex.substr(i, 2);
+                          if (hex.substr(i + 2, 4) !== '0104' || !labels[code]) continue;
+                          var id = group + code;
+                          var number = parseInt(hex.substr(i + 6, 8), 16);
+                          if (number === 4294967295 || data.rows[id]) continue;
+                          if (group === 'life' && number > 10000) continue;
+                          data.rows[id] = {value: group === 'life' ? number / 100 : number};
+                          data[group].push({'{#CODE}': id, '{#LABEL}': labels[code]});
+                      }
+                  }
+                  JSON.parse(value).forEach(function (row) {
+                      if (row['{#SNMPINDEX}'] !== '0') return;
+                      var model = /(?:^|;)MDL:([^;]+)/.exec(row['{#MODEL}'] || '');
+                      if (model) data.model = model[1].trim();
+                      data.panel = (row['{#PANEL}'] || '').replace(/[\x00-\x1f]/g, ' ').trim() || undefined;
+                      data.firmware = row['{#FIRMWARE}'];
+                      records(row['{#METERS}'], {'00': 'Total', '01': 'Monochrome', '02': 'Colour', '06': 'Duplex'}, 'meters');
+                      records(row['{#LIFE}'], {
+                          '41': 'Drum', '69': 'Belt', '6a': 'Fuser', '6b': 'Laser unit',
+                          '6c': 'MP feed kit', '6d': 'Tray 1 feed kit',
+                          '6f': 'Black toner', '70': 'Cyan toner', '71': 'Magenta toner', '72': 'Yellow toner',
+                          '79': 'Cyan drum', '7a': 'Magenta drum', '7b': 'Yellow drum', '80': 'Black drum',
+                          'a1': 'Black toner (A1)', 'a2': 'Cyan toner (A2)', 'a3': 'Magenta toner (A3)', 'a4': 'Yellow toner (A4)'
+                      }, 'life');
+                  });
+                  return JSON.stringify(data);
+          tags:
+            - tag: component
+              value: raw
+        - uuid: c42f8a292c404fc29722d2c1864a63a7
+          name: Model
+          type: DEPENDENT
+          key: brother.model
+          history: '7d'
+          value_type: CHAR
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.model
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          master_item:
+            key: brother.vendor
+          tags:
+            - tag: component
+              value: inventory
+        - uuid: db87c498de334677bb639ba1ebd7bdc6
+          name: Firmware
+          type: DEPENDENT
+          key: brother.firmware
+          history: '7d'
+          value_type: CHAR
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.firmware
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          master_item:
+            key: brother.vendor
+          tags:
+            - tag: component
+              value: inventory
+        - uuid: '4273f060e65642bfb720e6c03a45a0ec'
+          name: Panel message
+          type: DEPENDENT
+          key: brother.panel
+          history: '7d'
+          value_type: CHAR
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.panel
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          master_item:
+            key: brother.vendor
+          tags:
+            - tag: component
+              value: health
+      discovery_rules:
+        - uuid: '40f04788a51c42c3b7b03ce92e6de5a1'
+          name: Supply discovery
+          type: DEPENDENT
+          key: brother.supply.discovery
+          lifetime: '7d'
+          enabled_lifetime_type: DISABLE_AFTER
+          enabled_lifetime: '1h'
+          item_prototypes:
+            - uuid: '6363643ad8924b81a238fdc65ee16799'
+              name: '{#SUPPLY} raw level'
+              type: DEPENDENT
+              key: brother.supply.level[{#SNMPINDEX}]
+              history: '30d'
+              value_type: FLOAT
+              description: Reported supply level or remaining waste capacity, in native units. Negative values are Printer-MIB status codes.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.rows['{#SNMPINDEX}'].level
+              master_item:
+                key: brother.supplies
+              tags:
+                - tag: component
+                  value: supply
+              valuemap:
+                name: Printer level
+            - uuid: '8220eea0913c45a7824281079bbf2411'
+              name: '{#SUPPLY} remaining'
+              type: DEPENDENT
+              key: brother.supply.pct[{#SNMPINDEX}]
+              history: '30d'
+              value_type: FLOAT
+              description: Remaining supply or free space. Invalid and unknown values yield no percentage sample.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.rows['{#SNMPINDEX}'].pct
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: brother.supplies
+              tags:
+                - tag: component
+                  value: supply
+              units: '%'
+              trigger_prototypes:
+                - uuid: ac0d0194162b47e5be4c262ea39bd646
+                  expression: count(/Brother HL-L8240CDW by SNMP/brother.supply.pct[{#SNMPINDEX}],15m)>=2 and last(/Brother HL-L8240CDW by SNMP/brother.supply.level[{#SNMPINDEX}])>=0
+                    and nodata(/Brother HL-L8240CDW by SNMP/brother.supply.pct[{#SNMPINDEX}],15m)=0 and max(/Brother HL-L8240CDW by SNMP/brother.supply.pct[{#SNMPINDEX}],#2)<={$BROTHER.SUPPLY.WARN}
+                    and max(/Brother HL-L8240CDW by SNMP/brother.supply.pct[{#SNMPINDEX}],#2)>{$BROTHER.SUPPLY.CRIT}
+                  name: 'Brother printer: {#SUPPLY} low (≤ {$BROTHER.SUPPLY.WARN}%)'
+                  priority: WARNING
+                  description: Order a replacement. For a waste box the reading is free space.
+                  tags:
+                    - tag: scope
+                      value: capacity
+                - uuid: '340ac6b8c2964440877a4b2b9558245d'
+                  expression: count(/Brother HL-L8240CDW by SNMP/brother.supply.pct[{#SNMPINDEX}],15m)>=2 and last(/Brother HL-L8240CDW by SNMP/brother.supply.level[{#SNMPINDEX}])>=0
+                    and nodata(/Brother HL-L8240CDW by SNMP/brother.supply.pct[{#SNMPINDEX}],15m)=0 and max(/Brother HL-L8240CDW by SNMP/brother.supply.pct[{#SNMPINDEX}],#2)<={$BROTHER.SUPPLY.CRIT}
+                  name: 'Brother printer: {#SUPPLY} critical (≤ {$BROTHER.SUPPLY.CRIT}%)'
+                  priority: AVERAGE
+                  description: Prepare to replace this supply or empty the receptacle as instructed by Brother.
+                  tags:
+                    - tag: scope
+                      value: capacity
+          master_item:
+            key: brother.supplies
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lld
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+        - uuid: '0ee69033e4a1423eaa3196fe90cc2b81'
+          name: Input tray discovery
+          type: DEPENDENT
+          key: brother.tray.discovery
+          lifetime: '7d'
+          enabled_lifetime_type: DISABLE_AFTER
+          enabled_lifetime: '1h'
+          item_prototypes:
+            - uuid: '8b5596959d41407ebeb43b79408de54f'
+              name: '{#TRAY} paper level'
+              type: DEPENDENT
+              key: brother.tray.level[{#SNMPINDEX}]
+              history: '30d'
+              value_type: FLOAT
+              description: Native tray units. Some remaining does not imply a known number of sheets. Use the printer no-paper alarm for operator alerts.
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.rows['{#SNMPINDEX}'].level
+              master_item:
+                key: brother.trays
+              tags:
+                - tag: component
+                  value: paper
+              valuemap:
+                name: Printer level
+            - uuid: '3c6f7a2ce7ff4be0a5db405bcf0e02e8'
+              name: '{#TRAY} capacity'
+              type: DEPENDENT
+              key: brother.tray.capacity[{#SNMPINDEX}]
+              history: '30d'
+              value_type: FLOAT
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.rows['{#SNMPINDEX}'].capacity
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: brother.trays
+              tags:
+                - tag: component
+                  value: paper
+              valuemap:
+                name: Printer level
+            - uuid: '544987223a19489581f93ddc2716a9aa'
+              name: '{#TRAY} media'
+              type: DEPENDENT
+              key: brother.tray.media[{#SNMPINDEX}]
+              history: '7d'
+              value_type: CHAR
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.rows['{#SNMPINDEX}'].media
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: brother.trays
+              tags:
+                - tag: component
+                  value: paper
+          master_item:
+            key: brother.trays
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lld
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+        - uuid: b3f588ddf7894340b27068df59fd676f
+          name: Brother print counter discovery
+          type: DEPENDENT
+          key: brother.meters.discovery
+          lifetime: '7d'
+          enabled_lifetime_type: DISABLE_AFTER
+          enabled_lifetime: '1h'
+          item_prototypes:
+            - uuid: c7ad3a6ad9c24a5997c72d116b13bcd4
+              name: Brother {#LABEL} count
+              type: DEPENDENT
+              key: brother.meters[{#CODE}]
+              history: '30d'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.rows['{#CODE}'].value
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: brother.vendor
+              tags:
+                - tag: component
+                  value: usage
+          master_item:
+            key: brother.vendor
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.meters
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+        - uuid: '2c9423fee7fa40a898bd4f3d446c84d6'
+          name: Brother maintenance discovery
+          type: DEPENDENT
+          key: brother.life.discovery
+          lifetime: '7d'
+          enabled_lifetime_type: DISABLE_AFTER
+          enabled_lifetime: '1h'
+          item_prototypes:
+            - uuid: d393f49f242c4ffaada23e07368a7be9
+              name: Brother {#LABEL} life
+              type: DEPENDENT
+              key: brother.life[{#CODE}]
+              history: '30d'
+              value_type: FLOAT
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.rows['{#CODE}'].value
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: brother.vendor
+              tags:
+                - tag: component
+                  value: maintenance
+              units: '%'
+          master_item:
+            key: brother.vendor
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.life
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+      tags:
+        - tag: class
+          value: printer
+        - tag: target
+          value: brother
+        - tag: model
+          value: HL-L8240CDW
+      macros:
+        - macro: '{$BROTHER.NODATA}'
+          value: '5m'
+          description: Alert after this long without a sysUpTime value.
+        - macro: '{$BROTHER.SUPPLY.WARN}'
+          value: '15'
+          description: Warning threshold in percent remaining. Set above the critical threshold.
+        - macro: '{$BROTHER.SUPPLY.CRIT}'
+          value: '5'
+          description: Critical threshold in percent remaining. Applies to free space for receptacles.
+      dashboards:
+        - uuid: '75b26393aad9480eaaf3a7242591cb39'
+          name: Brother HL-L8240CDW
+          auto_start: 'NO'
+          pages:
+            - name: Overview
+              widgets:
+                - type: item
+                  name: Printer
+                  x: '0'
+                  y: '0'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: Brother HL-L8240CDW by SNMP
+                        key: brother.status
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '28'
+                - type: item
+                  name: Printer messages
+                  x: '14'
+                  y: '0'
+                  width: '26'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: Brother HL-L8240CDW by SNMP
+                        key: brother.errors
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '22'
+                - type: item
+                  name: Lifetime count
+                  x: '40'
+                  y: '0'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: Brother HL-L8240CDW by SNMP
+                        key: brother.print.total
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '28'
+                - type: item
+                  name: SNMP uptime
+                  x: '54'
+                  y: '0'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: Brother HL-L8240CDW by SNMP
+                        key: brother.uptime
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '28'
+                - type: honeycomb
+                  name: Supplies and free space
+                  x: '0'
+                  y: '3'
+                  width: '44'
+                  height: '7'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: SUPPL
+                    - type: STRING
+                      name: items.0
+                      value: '* remaining'
+                    - type: STRING
+                      name: primary_label
+                      value: '{{ITEM.NAME}.regsub("^(.*) remaining$","\1")}'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: bg_color
+                      value: A5323B
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '6'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: B7630B
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '16'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: '147366'
+                    - type: STRING
+                      name: primary_label_color
+                      value: FFFFFF
+                    - type: STRING
+                      name: secondary_label_color
+                      value: FFFFFF
+                - type: honeycomb
+                  name: Brother print counters
+                  x: '44'
+                  y: '3'
+                  width: '28'
+                  height: '7'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: METER
+                    - type: STRING
+                      name: items.0
+                      value: Brother * count
+                    - type: STRING
+                      name: primary_label
+                      value: '{{ITEM.NAME}.regsub("^Brother (.*) count$","\1")}'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: bg_color
+                      value: '255485'
+                    - type: STRING
+                      name: primary_label_color
+                      value: FFFFFF
+                    - type: STRING
+                      name: secondary_label_color
+                      value: FFFFFF
+                - type: problems
+                  name: Open problems
+                  x: '0'
+                  y: '10'
+                  width: '72'
+                  height: '4'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: ISSUE
+                    - type: INTEGER
+                      name: show
+                      value: '3'
+            - name: Maintenance and paper
+              widgets:
+                - type: honeycomb
+                  name: Brother component life
+                  x: '0'
+                  y: '0'
+                  width: '48'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: LIVES
+                    - type: STRING
+                      name: items.0
+                      value: Brother * life
+                    - type: STRING
+                      name: primary_label
+                      value: '{{ITEM.NAME}.regsub("^Brother (.*) life$","\1")}'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: bg_color
+                      value: A5323B
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '6'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: B7630B
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '16'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: '147366'
+                    - type: STRING
+                      name: primary_label_color
+                      value: FFFFFF
+                    - type: STRING
+                      name: secondary_label_color
+                      value: FFFFFF
+                - type: honeycomb
+                  name: Input trays
+                  x: '48'
+                  y: '0'
+                  width: '24'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: TRAYS
+                    - type: STRING
+                      name: items.0
+                      value: '* paper level'
+                    - type: STRING
+                      name: primary_label
+                      value: '{{ITEM.NAME}.regsub("^(.*) paper level$","\1")}'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: bg_color
+                      value: '255485'
+                    - type: STRING
+                      name: primary_label_color
+                      value: FFFFFF
+                    - type: STRING
+                      name: secondary_label_color
+                      value: FFFFFF
+                - type: graphprototype
+                  name: Supply history
+                  x: '0'
+                  y: '8'
+                  width: '72'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: TREND
+                    - type: INTEGER
+                      name: columns
+                      value: '3'
+                    - type: INTEGER
+                      name: rows
+                      value: '1'
+                    - type: INTEGER
+                      name: source_type
+                      value: '3'
+                    - type: ITEM_PROTOTYPE
+                      name: itemid.0
+                      value:
+                        host: Brother HL-L8240CDW by SNMP
+                        key: brother.supply.pct[{#SNMPINDEX}]
+      valuemaps:
+        - uuid: '96ac29843baf4f25b6dc06f21cf1f614'
+          name: Printer status
+          mappings:
+            - value: '1'
+              newvalue: Other
+            - value: '2'
+              newvalue: Unknown
+            - value: '3'
+              newvalue: Idle
+            - value: '4'
+              newvalue: Printing
+            - value: '5'
+              newvalue: Warmup
+        - uuid: '8a2c65a3826748dc95db581f595e5962'
+          name: Device status
+          mappings:
+            - value: '1'
+              newvalue: Unknown
+            - value: '2'
+              newvalue: Running
+            - value: '3'
+              newvalue: Warning
+            - value: '4'
+              newvalue: Testing
+            - value: '5'
+              newvalue: Down
+        - uuid: a4393dd6569f45f3938cadac4498a035
+          name: Printer level
+          mappings:
+            - value: '-1'
+              newvalue: Other / unrestricted
+            - value: '-2'
+              newvalue: Unknown
+            - value: '-3'
+              newvalue: Some remaining

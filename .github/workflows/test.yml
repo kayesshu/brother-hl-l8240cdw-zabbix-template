@@ -1,0 +1,20 @@
+name: Zabbix 7.4.14
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Import, poll and verify alerts
+        run: docker compose -f tests/compose.yaml run --rm -T verify
+      - name: Show lab logs on failure
+        if: failure()
+        run: docker compose -f tests/compose.yaml logs --tail=30 server web printer
+      - name: Stop the disposable lab
+        if: always()
+        run: docker compose -f tests/compose.yaml down -v

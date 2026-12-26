@@ -1,0 +1,64 @@
+# Ephemeral lab. No connections to the LAN, no host ports, no persistent database.
+name: brother-template-test
+
+x-python: &python python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+x-database: &database
+  DB_SERVER_HOST: db
+  POSTGRES_DB: zabbix
+  POSTGRES_USER: zabbix
+  POSTGRES_PASSWORD: local-test-only
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment: *database
+    tmpfs:
+      - /var/lib/postgresql/data:size=512m
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "zabbix"]
+      interval: 3s
+      timeout: 2s
+      retries: 30
+  server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.4.14@sha256:8037dbf8a4ea23561472eed7cd463f285c4a7443d10a823286eb07319451a66b
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *database
+      ZBX_CACHESIZE: 64M
+      ZBX_CACHEUPDATEFREQUENCY: 5
+  web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.4.14@sha256:81dbfe929984965fc1368da314d0972151d1fa1a247c0f5cf42e35fd0d86c82f
+    depends_on: [server]
+    environment:
+      <<: *database
+      ZBX_SERVER_HOST: server
+      PHP_TZ: UTC
+  fixtures:
+    image: *python
+    volumes:
+      - ./fixtures.py:/fixtures.py:ro
+      - samples:/samples
+    command: ["python", "/fixtures.py"]
+  printer:
+    image: tandrup/snmpsim@sha256:5140279e9080b2053febf8676f6c338f3723b0d06be8b77cf7e4657876e5c17c
+    depends_on:
+      fixtures:
+        condition: service_completed_successfully
+    volumes:
+      - samples:/samples:ro
+    environment:
+      EXTRA_FLAGS: --data-dir=/samples
+  verify:
+    image: *python
+    depends_on: [web, printer]
+    volumes:
+      - ./verify.py:/verify.py:ro
+      - ../templates:/templates:ro
+    command: ["python", "-u", "/verify.py"]
+volumes:
+  samples:
+networks:
+  default:
+    internal: true
